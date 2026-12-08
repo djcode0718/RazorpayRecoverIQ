@@ -1,3 +1,6 @@
+# Site address comes from the DOMAIN environment variable:
+#   - Local HTTP testing: set DOMAIN=:80 (serves plain HTTP on port 80; no TLS/ACME redirect)
+#   - Production HTTPS:   set DOMAIN=your-real-host.duckdns.org (automatic Let's Encrypt TLS on 443 + HTTP->HTTPS redirect on 80)
 {$DOMAIN} {
     encode gzip
 

@@ -80,7 +80,17 @@ Architecture inside Docker Compose:
 
 ---
 
-## 5. Run the Smoke Test
+## 5. Local Verification
+
+Before deploying to EC2, verify the full Docker Compose + Caddy stack locally with a single command (uses temporary dummy secrets, backs up/restores any existing `.env.production`, tests all HTTP/SPA/API/webhook/auth/persistence/hardening checks through Caddy on `http://localhost`, and cleans up with `docker compose down -v`):
+
+```bash
+./scripts/local_docker_check.sh
+```
+
+---
+
+## 6. Run the Smoke Test on EC2
 
 Verify `/health`, `/ready`, HMAC-SHA256 webhook ingestion, idempotent duplicate handling, and tampered-payload rejection:
 
@@ -92,7 +102,7 @@ All 5 checks should print `PASS`.
 
 ---
 
-## 6. Configure Razorpay Test Mode Webhook
+## 7. Configure Razorpay Test Mode Webhook
 
 1. Open the **Razorpay Dashboard** and switch to **Test Mode**.
 2. Go to **Account & Settings → Webhooks → Add New Webhook**.
@@ -104,7 +114,7 @@ All 5 checks should print `PASS`.
 
 ---
 
-## 7. Using the Admin UI
+## 8. Using the Admin UI
 
 - Read-only views (Command Center, Opportunities, Evaluation history, Reliability status) load immediately at `https://<your-subdomain>.duckdns.org` without an admin key.
 - Protected mutating actions (Execute Recovery, Seed/Reset Simulation, Run Evaluation, Trigger Failure Demo, Execute Readiness) require the `X-API-Key` header.
@@ -112,7 +122,7 @@ All 5 checks should print `PASS`.
 
 ---
 
-## 8. Persistence & Maintenance
+## 9. Persistence & Maintenance
 
 - **SQLite data:** stored in Docker volume `recoveriq_data` (`/data/recoveriq.db`). Survives `docker compose restart` and `docker compose down && docker compose up -d` (avoid `docker compose down -v`, which deletes volumes).
 - **Caddy certificates:** stored in `caddy_data` and `caddy_config`.

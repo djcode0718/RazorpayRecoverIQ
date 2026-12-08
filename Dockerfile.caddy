@@ -15,4 +15,23 @@ FROM caddy:2-alpine
 COPY --from=frontend-builder /app/frontend/dist /srv/frontend
 COPY Caddyfile /etc/caddy/Caddyfile
 
+# Fail fast on startup if DOMAIN is missing or still the example placeholder in production
+RUN cat <<'EOF' > /usr/local/bin/caddy-entrypoint.sh
+#!/bin/sh
+set -eu
+env_lc="$(printf '%s' "${APP_ENV:-}" | tr '[:upper:]' '[:lower:]')"
+if [ -z "${DOMAIN:-}" ]; then
+    echo "ERROR: DOMAIN is not set. Set DOMAIN=:80 for local HTTP testing or a real hostname for production HTTPS." >&2
+    exit 1
+fi
+if [ "$env_lc" = "production" ] && [ "${DOMAIN}" = "your-subdomain.duckdns.org" ]; then
+    echo "ERROR: DOMAIN is still set to the placeholder 'your-subdomain.duckdns.org'. Set DOMAIN=:80 for local testing or your real hostname for production HTTPS." >&2
+    exit 1
+fi
+exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+EOF
+RUN chmod +x /usr/local/bin/caddy-entrypoint.sh
+
 EXPOSE 80 443
+
+ENTRYPOINT ["/usr/local/bin/caddy-entrypoint.sh"]
