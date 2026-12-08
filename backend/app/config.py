@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     razorpay_key_id: str = ""
     razorpay_key_secret: str = ""
     razorpay_webhook_secret: str = ""
+    admin_api_key: str = ""
 
     ai_provider: str = "mock"
     ollama_model: str = "llama3.2:3b"

@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from "react";
 import { OperatingStatus } from "../../types";
+import { getAdminApiKey, setAdminApiKey } from "../../services/api";
 import { ThemeToggle } from "../common/ThemeToggle";
 
 type HeaderProps = {
@@ -30,6 +31,7 @@ export function Header({
   activeTab,
 }: HeaderProps) {
   const [showSimControls, setShowSimControls] = useState(false);
+  const [adminKey, setAdminKey] = useState<string>(() => getAdminApiKey());
   const dropdownRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
 
@@ -214,6 +216,29 @@ export function Header({
               </div>
             )}
           </div>
+
+          <label className="auto-refresh-toggle" title="Optional Admin key (stored in sessionStorage for protected actions)">
+            <input
+              type="password"
+              value={adminKey}
+              onChange={(e) => {
+                setAdminKey(e.target.value);
+                setAdminApiKey(e.target.value);
+              }}
+              placeholder="Admin key"
+              aria-label="Admin key"
+              autoComplete="off"
+              style={{
+                width: "110px",
+                padding: "3px 6px",
+                fontSize: "12px",
+                borderRadius: "4px",
+                border: "1px solid var(--border-subtle, #334155)",
+                background: "transparent",
+                color: "inherit",
+              }}
+            />
+          </label>
 
           <ThemeToggle />
         </div>

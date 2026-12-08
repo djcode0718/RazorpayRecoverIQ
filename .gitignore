@@ -23,6 +23,8 @@ frontend/src/*.js
 
 # Environment
 .env
+.env.production
+.env.*.local
 
 # System
 .DS_Store

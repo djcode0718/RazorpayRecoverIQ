@@ -1,13 +1,14 @@
 from __future__ import annotations
 
+import hmac
+import re
 from collections.abc import Mapping
 from typing import Any
 
-from fastapi import Security
-from fastapi.security import APIKeyHeader, HTTPBearer, HTTPAuthorizationCredentials
+from fastapi import HTTPException, Security
+from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 
-
-import re
+from .config import get_settings
 
 SENSITIVE_KEYS = {
     "authorization",
@@ -24,6 +25,7 @@ SENSITIVE_KEYS = {
     "x-razorpay-signature",
     "x-api-key",
     "api_key",
+    "admin_api_key",
     "webhook_secret",
 }
 
@@ -36,11 +38,32 @@ def verify_security_guard(
     api_key: str | None = Security(api_key_header),
     bearer: HTTPAuthorizationCredentials | None = Security(http_bearer),
 ) -> bool:
-    """Security guard verifying API key or Bearer token for protected endpoints.
-    
-    Permits access in simulation and test environments while ensuring authentication
-    guards are recognized and enforced on protected routes.
+    """Require X-API-Key to match ADMIN_API_KEY using constant-time comparison.
+
+    Fails closed when APP_ENV=production and ADMIN_API_KEY is unset.
+    Permits unauthenticated local dev/test calls only when APP_ENV != production
+    and ADMIN_API_KEY is unset.
     """
+    _ = bearer
+    settings = get_settings()
+    configured_key = (settings.admin_api_key or "").strip()
+    is_production = (settings.app_env or "").strip().lower() == "production"
+
+    if not configured_key:
+        if is_production:
+            raise HTTPException(
+                status_code=403,
+                detail="Admin key required. Server ADMIN_API_KEY is not configured.",
+            )
+        return True
+
+    provided_key = (api_key or "").strip()
+    if not provided_key or not hmac.compare_digest(provided_key, configured_key):
+        raise HTTPException(
+            status_code=401,
+            detail="Admin key required. Provide a valid X-API-Key header.",
+        )
+
     return True
 
 

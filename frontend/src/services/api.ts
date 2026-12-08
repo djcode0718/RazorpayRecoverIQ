@@ -13,6 +13,46 @@ import {
   ReadinessValidationData,
 } from "../types";
 
+const ADMIN_KEY_STORAGE_KEY = "recoveriq_admin_api_key";
+const ADMIN_KEY_REQUIRED_MSG = "Admin key required. Enter the Admin key in the header to run this action.";
+
+export function getAdminApiKey(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    return window.sessionStorage.getItem(ADMIN_KEY_STORAGE_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function setAdminApiKey(key: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    const trimmed = key.trim();
+    if (trimmed) {
+      window.sessionStorage.setItem(ADMIN_KEY_STORAGE_KEY, trimmed);
+    } else {
+      window.sessionStorage.removeItem(ADMIN_KEY_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors in restricted environments
+  }
+}
+
+function buildAdminHeaders(extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = { ...(extra || {}) };
+  const key = getAdminApiKey();
+  if (key) {
+    headers["X-API-Key"] = key;
+  }
+  return headers;
+}
+
+function isAdminAuthFailure(status: number, errorCode?: string): boolean {
+  if (status !== 401 && status !== 403) return false;
+  return !errorCode || errorCode === "UNAUTHORIZED" || errorCode === "FORBIDDEN";
+}
+
 async function safeFetch(url: string, init?: RequestInit): Promise<Response> {
   try {
     return await fetch(url, init);
@@ -23,7 +63,7 @@ async function safeFetch(url: string, init?: RequestInit): Promise<Response> {
 
 async function checkResponseError(response: Response, defaultMessage: string): Promise<void> {
   if (response.status === 401 || response.status === 403) {
-    throw new Error("Access denied.");
+    throw new Error(ADMIN_KEY_REQUIRED_MSG);
   }
   if (response.status === 422) {
     throw new Error("Validation failed for requested data.");
@@ -129,9 +169,30 @@ export const api = {
     return payload.data;
   },
 
-  async executeRecovery(id: number) {
-    const response = await safeFetch(`/api/v1/opportunities/${id}/execute`, { method: "POST" });
+  async evaluateOpportunity(id: number) {
+    const response = await safeFetch(`/api/v1/opportunities/${id}/evaluate`, {
+      method: "POST",
+      headers: buildAdminHeaders(),
+    });
     const payload = await response.json();
+    if (isAdminAuthFailure(response.status, payload?.error?.code)) {
+      throw new Error(ADMIN_KEY_REQUIRED_MSG);
+    }
+    if (!response.ok || !payload.success) {
+      throw new Error(payload.error?.message || "Opportunity evaluation failed.");
+    }
+    return payload;
+  },
+
+  async executeRecovery(id: number) {
+    const response = await safeFetch(`/api/v1/opportunities/${id}/execute`, {
+      method: "POST",
+      headers: buildAdminHeaders(),
+    });
+    const payload = await response.json();
+    if (isAdminAuthFailure(response.status, payload?.error?.code)) {
+      throw new Error(ADMIN_KEY_REQUIRED_MSG);
+    }
     if (!response.ok || !payload.success) {
       throw new Error(payload.error?.message || "Recovery execution failed.");
     }
@@ -181,7 +242,7 @@ export const api = {
   }) {
     const response = await safeFetch("/api/v1/evaluation/run", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: buildAdminHeaders({ "content-type": "application/json" }),
       body: JSON.stringify({ ...params, generate_if_missing: true }),
     });
     await checkResponseError(response, "Unable to run evaluation.");
@@ -205,10 +266,13 @@ export const api = {
   async triggerFailureScenario(scenarioId: string) {
     const response = await safeFetch("/api/v1/failure-demos/trigger", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: buildAdminHeaders({ "content-type": "application/json" }),
       body: JSON.stringify({ scenario_id: scenarioId }),
     });
     const payload = await response.json();
+    if (isAdminAuthFailure(response.status, payload?.error?.code)) {
+      throw new Error(ADMIN_KEY_REQUIRED_MSG);
+    }
     return {
       status: response.status,
       ok: response.ok,
@@ -218,8 +282,14 @@ export const api = {
   },
 
   async executeReadiness(): Promise<ReadinessValidationData> {
-    const response = await safeFetch("/api/v1/readiness/execute", { method: "POST" });
+    const response = await safeFetch("/api/v1/readiness/execute", {
+      method: "POST",
+      headers: buildAdminHeaders(),
+    });
     const payload = await response.json();
+    if (isAdminAuthFailure(response.status, payload?.error?.code)) {
+      throw new Error(ADMIN_KEY_REQUIRED_MSG);
+    }
     if (!response.ok || !payload.success || !payload.data) {
       throw new Error(payload.error?.message || "Unable to execute readiness audit.");
     }
@@ -227,8 +297,14 @@ export const api = {
   },
 
   async seedDemo() {
-    const response = await safeFetch("/api/v1/demo/seed-core-recovery", { method: "POST" });
+    const response = await safeFetch("/api/v1/demo/seed-core-recovery", {
+      method: "POST",
+      headers: buildAdminHeaders(),
+    });
     const payload = await response.json();
+    if (isAdminAuthFailure(response.status, payload?.error?.code)) {
+      throw new Error(ADMIN_KEY_REQUIRED_MSG);
+    }
     if (!response.ok || !payload.success) {
       throw new Error(payload.error?.message || "Demo seeding failed.");
     }
@@ -236,8 +312,14 @@ export const api = {
   },
 
   async resetDemo() {
-    const response = await safeFetch("/api/v1/demo/reset-core-recovery", { method: "POST" });
+    const response = await safeFetch("/api/v1/demo/reset-core-recovery", {
+      method: "POST",
+      headers: buildAdminHeaders(),
+    });
     const payload = await response.json();
+    if (isAdminAuthFailure(response.status, payload?.error?.code)) {
+      throw new Error(ADMIN_KEY_REQUIRED_MSG);
+    }
     if (!response.ok || !payload.success) {
       throw new Error(payload.error?.message || "Demo reset failed.");
     }

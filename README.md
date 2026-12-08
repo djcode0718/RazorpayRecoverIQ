@@ -107,7 +107,7 @@ graph TD
     
     I -->|Primary Adapter| J["Payment Link Dispatched\n(Status: EXECUTED)"]
     I -->|Transient Failure| K["Safe Fallback Execution"]
-    I -->|Timeout / Ambiguous| L["Status: RECONCILIATION_REQUIRED\n(No Duplicate Dispatch)"]
+    I -->|Timeout / Ambiguous| L["Audit: recovery.reconciliation.blocked\n(Attempt FAILED / ADAPTER_TIMEOUT;\nNo Duplicate Fallback)"]
     
     J --> M["Customer Completes Checkout"]
     M --> N["Incoming payment.captured Webhook"]
@@ -130,7 +130,7 @@ graph TB
     subgraph APILayer ["API & Processing Layer (FastAPI)"]
         Router["REST Endpoints (/api/v1)"]
         WebhookHandler["HMAC Webhook Gateway"]
-        AuthFilter["CORS & Request Validation"]
+        AuthFilter["X-API-Key Guard & Request Validation\n(Same-Origin Proxy; No CORS Middleware)"]
     end
 
     subgraph CoreEngine ["Core Intelligence & Safety Engine"]
@@ -154,7 +154,7 @@ graph TB
     end
 
     subgraph StorageLayer ["Persistence Layer"]
-        DB[(SQLite / PostgreSQL\nvia SQLAlchemy ORM)]
+        DB[(SQLite\nvia SQLAlchemy ORM)]
         AuditLedger["Immutable Audit & Telemetry Ledger"]
         IdempotencyLedger["Webhook Deduplication Ledger"]
     end
@@ -215,7 +215,7 @@ RecoverIQ supports both traditional Direct REST API execution and the Model Cont
 - **`REST_PRIMARY`**: Attempts Direct REST first; falls back to MCP on transient gateway errors.
 - **`MCP_PRIMARY`**: Attempts Razorpay MCP tool first; falls back to Direct REST on transient errors.
 - **`REST_ONLY` / `MCP_ONLY`**: Dedicated single-adapter modes.
-- **Safe Timeout Reconciliation**: If an adapter times out after sending a creation payload, the system records `RECONCILIATION_REQUIRED` and blocks alternative adapter calls until state is verified, preventing double-charging consumers.
+- **Safe Timeout Reconciliation**: If an adapter times out after sending a creation payload, the executor attempts provider reconciliation via `fetch_payment_link_by_reference`, logs audit events (`recovery.reconciliation.attempted`, `recovery.reconciliation.resolved`, or `recovery.reconciliation.blocked`), and if unresolved marks the attempt `FAILED` with `ADAPTER_TIMEOUT` while blocking fallback execution to prevent double-charging consumers.
 
 ---
 
@@ -254,8 +254,10 @@ RecoverIQ supports both traditional Direct REST API execution and the Model Cont
 ## 9. Quickstart & Installation
 
 ### Prerequisites
-- **Python 3.10+** (or Conda environment e.g. `conda activate razor-env`)
+- **Python 3.11+** (required for `enum.StrEnum` and `datetime.UTC`; e.g. `conda activate razor-env`)
 - **Node.js 18+** and **npm**
+
+> For containerized HTTPS deployment with Docker Compose and Caddy, see [DEPLOY.md](DEPLOY.md).
 
 ### One-Command Startup (Recommended)
 
@@ -289,8 +291,10 @@ All configuration is managed through Pydantic Settings:
 
 | Variable | Purpose | Default | Example |
 | :--- | :--- | :---: | :--- |
-| `APP_MODE` | Runtime operational mode (`simulation` or `test`) | `simulation` | `test` |
-| `RECOVERIQ_DB_URL` | SQLAlchemy database connection URI | `sqlite:///./recoveriq.db` | `sqlite:///./recoveriq.db` |
+| `APP_ENV` | Runtime environment (`development` or `production`) | `development` | `production` |
+| `APP_MODE` | Runtime operational mode (`simulation`, `test`, or `development`) | `simulation` | `test` |
+| `RECOVERIQ_DB_URL` | SQLite SQLAlchemy database connection URI | `sqlite:///./recoveriq.db` | `sqlite:////data/recoveriq.db` |
+| `ADMIN_API_KEY` | Admin key required via `X-API-Key` for mutating routes (fails closed in `production` if unset) | `""` | `your_random_admin_key` |
 | `RAZORPAY_KEY_ID` | Razorpay Test Key ID (must begin with `rzp_test_`) | `""` | `rzp_test_your_key_id` |
 | `RAZORPAY_KEY_SECRET` | Razorpay Test Key Secret | `""` | `your_razorpay_test_secret` |
 | `RAZORPAY_WEBHOOK_SECRET` | Secret for HMAC-SHA256 signature verification | `""` | `your_webhook_secret` |
@@ -300,6 +304,21 @@ All configuration is managed through Pydantic Settings:
 | `AI_PROVIDER` | Diagnostic provider (`mock`, `groq`, `gemini`, `ollama`) | `mock` | `groq` |
 | `GROQ_API_KEY` | API key when using Groq LLM | `""` | `gsk_...` |
 | `GEMINI_API_KEY` | API key when using Gemini AI | `""` | `AQ....` |
+| `LOG_LEVEL` | Python/Uvicorn log level | `DEBUG` | `INFO` |
+| `LOG_SQL_QUERIES` | Echo SQLAlchemy SQL statements | `true` | `false` |
+
+### Authentication & Access Control
+- **Protected state-changing routes** enforce `X-API-Key` matched against `ADMIN_API_KEY` via `hmac.compare_digest` (mounted both at `/api/v1/...` and root):
+  - `POST /api/v1/opportunities/{opportunity_id}/evaluate`
+  - `POST /api/v1/opportunities/{opportunity_id}/execute`
+  - `POST /api/v1/demo/seed-core-recovery`
+  - `POST /api/v1/demo/reset-core-recovery`
+  - `POST /api/v1/failure-demos/trigger`
+  - `POST /api/v1/evaluation/run`
+  - `POST /api/v1/readiness/execute` (and alias `POST /api/v1/readiness/phase13/execute`)
+- **Fail-closed production mode**: When `APP_ENV=production` and `ADMIN_API_KEY` is unset, protected routes deny all requests with HTTP `403`.
+- **Open read & webhook endpoints**: Read-only `GET` endpoints, `GET /health`, and `GET /ready` remain accessible without `X-API-Key`. `POST /webhooks/razorpay` (and `/api/v1/webhooks/razorpay`) is authenticated exclusively by its `x-razorpay-signature` HMAC-SHA256 header.
+- **No CORS middleware**: The backend expects same-origin routing via a reverse proxy (Vite dev proxy locally, Caddy in Docker Compose).
 
 > [!IMPORTANT]
 > Live Razorpay credentials (`rzp_live_*`) are **hard-blocked** by internal safety assertions (`PaymentAdapterConfigurationError`) to prevent accidental live charges.
@@ -308,52 +327,33 @@ All configuration is managed through Pydantic Settings:
 
 ## 11. Testing & Verification
 
-RecoverIQ includes a comprehensive automated test suite with **27 test files and 156 test cases** completing in under 10 seconds:
+RecoverIQ includes an automated pytest suite (**28 test files, 161 test cases**) plus an HTTP/webhook smoke test script:
 
 ```bash
 # Run complete backend test suite (FastAPI + Pytest)
-python -m pytest backend/tests -v
+PYTHONPATH=backend pytest -v
 
 # Run frontend TypeScript type-check and production build
 npm --prefix frontend run build
+
+# Run end-to-end HTTP + HMAC webhook smoke test against a running instance
+./scripts/smoke_test.sh http://127.0.0.1:8000 "<your_webhook_secret>"
 ```
 
 ---
 
-## 👥 Contributors & Buildathon Track
+## 12. Known Limitations
 
-- **Project**: RecoverIQ
-- **Event**: Razorpay Buildathon
-- **Track**: Track 03 — Autonomous Revenue Recovery & Payment Resilience
-- **License**: MIT
-
----
-
-## 19. Limitations & Demo Scope
-
-To maintain complete transparency:
-- **Simulation / Test Mode**: All payment link generation and webhook handling operate in Razorpay Test Mode or local deterministic simulation. No real customer cards are charged.
-- **Holdout Dataset**: The Evaluation benchmark is computed against a standardized synthetic test dataset modeling high-frequency failure archetypes.
-- **Single-Merchant Scope**: The current implementation models a single merchant account (`acc_demo_seed`); multi-tenant merchant isolation is architected for future releases.
+- **SQLite single-instance persistence**: Persistence uses SQLite (`sqlalchemy.dialects.sqlite.JSON` in `backend/app/models.py`) with a single Uvicorn worker (`--workers 1`). It is not designed for multi-replica horizontal scaling or PostgreSQL without schema/driver changes.
+- **No database migration tool**: Tables are created on startup via `Base.metadata.create_all` plus a lightweight SQLite column-compatibility helper (`_ensure_sqlite_schema_compatibility`), rather than Alembic migrations.
+- **No inbound rate limiting**: Inbound API routes do not enforce per-IP rate limits (outbound Razorpay HTTP `429` responses are classified and handled).
+- **No CORS middleware**: Frontend and backend must be served under the same origin behind a reverse proxy (e.g., Caddy or Vite dev proxy).
+- **Simulation / Test Mode only**: Payment link creation and webhook verification run in Razorpay Test Mode or local simulation; live Razorpay keys (`rzp_live_*`) are blocked by design.
+- **Synthetic holdout dataset & single-merchant scope**: Evaluation benchmarks run on deterministic synthetic cases, and the data model targets a single merchant workspace.
 
 ---
 
-## 20. Testing & Verification
-
-Run the automated test suite to verify system integrity:
-
-```bash
-# Backend Test Suite (FastAPI + Pytest)
-python -m pytest backend/tests -v
-
-# Frontend TypeScript & Build Verification
-cd frontend
-npm run build
-```
-
----
-
-## 👥 Contributors & Buildathon Track
+## Contributors & Buildathon Track
 
 - **Project**: RecoverIQ
 - **Event**: Razorpay Buildathon

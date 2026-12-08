@@ -1631,7 +1631,11 @@ def get_opportunity_explanation(opportunity_id: int, db: Session = Depends(get_d
 
 
 @router.post("/opportunities/{opportunity_id}/evaluate")
-def evaluate_opportunity(opportunity_id: int, db: Session = Depends(get_db)):
+def evaluate_opportunity(
+    opportunity_id: int,
+    db: Session = Depends(get_db),
+    auth_guard: bool = Depends(verify_security_guard),
+):
     opportunity = db.execute(select(RevenueOpportunity).where(RevenueOpportunity.id == opportunity_id)).scalar_one_or_none()
     if opportunity is None:
         return JSONResponse(
